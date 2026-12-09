@@ -1,4 +1,4 @@
-// scproxy.c v0.2 - proxy for libSCAnd.so (GTA SA Android arm64, Newthings 2.10) + minimal CLEO loader.
+// scproxy.c v0.3 - proxy for libSCAnd.so (GTA SA Android arm64, Newthings 2.10) + minimal CLEO loader.
 // The real libSCAnd.so is shipped renamed as libSCOrg.so and pulled in as a dependency.
 //
 // How it works (no inline hooks, no AML):
@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 // ---- offsets inside libGTASA.so of THIS build (checked at runtime before anything is patched) ----
@@ -53,6 +54,9 @@ static int32_t *g_params;
 static volatile uint32_t *g_frame;
 static volatile int g_started;
 static int g_oplogs;
+static unsigned long g_calls;
+static double g_t_install;
+static double now_s(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
 
 static void LOG(const char *fmt, ...) {
     FILE *f = fopen(g_logpath, "a");
@@ -141,10 +145,16 @@ static void start_scripts(void) {
 }
 
 static int hook_group0(void *self, int op) {
-    if (!g_started && (!g_frame || *g_frame > 900)) {
-        g_started = 1;
-        LOG("game is running (frame counter %u) - loading scripts", g_frame ? *g_frame : 0);
-        start_scripts();
+    g_calls++;
+    if (g_calls == 1) LOG("group-0 hook is active (first call)");
+    if (!g_started) {
+        double dt = now_s() - g_t_install;
+        if ((g_calls % 50000) == 0) LOG("waiting: calls=%lu frame=%u elapsed=%.1fs", g_calls, g_frame ? *g_frame : 0, dt);
+        if ((g_frame && *g_frame > 900) || dt >= 25.0) {
+            g_started = 1;
+            LOG("starting scripts (frame counter %u, %.1fs after install)", g_frame ? *g_frame : 0, dt);
+            start_scripts();
+        }
     }
     return g_orig[0](self, op);
 }
@@ -181,6 +191,7 @@ static void install(void *h) {
     for (int i = 0; i < TABLE_N; i++) g_orig[i] = (Handler_t)tbl[i * 2];
     int r1 = protect_write64((uintptr_t)&tbl[0], (uint64_t)(uintptr_t)hook_group0);
     int r2 = protect_write64((uintptr_t)got, (uint64_t)(uintptr_t)hook_over2699);
+    g_t_install = now_s();
     LOG("patched group0 handler (%d) and >2699 GOT slot (%d)", r1, r2);
 }
 
@@ -207,6 +218,6 @@ __attribute__((constructor)) static void proxy_init(void) {
     snprintf(g_cleodir, sizeof(g_cleodir), "%s/CLEO", dir);
     mkdir(g_cleodir, 0777);
     snprintf(g_logpath, sizeof(g_logpath), "%s/cleo_proxy.log", dir);
-    LOG("scproxy v0.2 loaded, pid=%d process=%s", (int)getpid(), pkg);
+    LOG("scproxy v0.3 loaded, pid=%d process=%s", (int)getpid(), pkg);
     pthread_t t; pthread_create(&t, NULL, worker, NULL); pthread_detach(t);
 }
